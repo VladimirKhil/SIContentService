@@ -29,6 +29,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SIContentService.UnitTests" />
     <ProjectReference Include="..\SIContentService.Contract\SIContentService.Contract.csproj" />
   </ItemGroup>
 	

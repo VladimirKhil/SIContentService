@@ -13,6 +13,8 @@ There are reasons for using this service instead of regular CDN/S3 service:
 - content.xml package file required for Game server only (it contains questions and answers) is provided only for authorized users
 - it supports automatic clearing of unused content
 
+Package uploads and external imports return `StorageFull` (HTTP 507) if the disk fills during transfer or extraction. Temporary archives and incomplete extracted files are cleaned up; cleanup failures are logged.
+
 # Build
 
     dotnet build

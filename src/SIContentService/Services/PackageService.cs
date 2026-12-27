@@ -17,6 +17,7 @@ namespace SIContentService.Services;
 public sealed class PackageService : IPackageService
 {
     private const string InfoFileName = "info.json";
+    private const string FilesMapFileName = "filesMap.txt";
     private const string QualityMarker = "quality.marker";
     private const int UnZipMaxFactor = 2;
 
@@ -27,6 +28,7 @@ public sealed class PackageService : IPackageService
     private readonly OtelMetrics _metrics;
     private readonly ILogger<PackageService> _logger;
     private readonly string _rootFolder;
+    private readonly Func<string, string, ExtractionOptions, CancellationToken, Task> _extractFilesAsync;
 
     private readonly ExtractionOptions _extractionOptions;
     private readonly ExtractionOptions _qualityExtractionOptions;
@@ -36,11 +38,22 @@ public sealed class PackageService : IPackageService
         IOptions<SIContentServiceOptions> options,
         OtelMetrics metrics,
         ILogger<PackageService> logger)
+        : this(storageService, options, metrics, logger, ExtractFilesAsync)
+    {
+    }
+
+    internal PackageService(
+        IStorageService storageService,
+        IOptions<SIContentServiceOptions> options,
+        OtelMetrics metrics,
+        ILogger<PackageService> logger,
+        Func<string, string, ExtractionOptions, CancellationToken, Task> extractFilesAsync)
     {
         _storageService = storageService;
         _options = options.Value;
         _metrics = metrics;
         _logger = logger;
+        _extractFilesAsync = extractFilesAsync;
 
         _rootFolder = Path.Combine(StringHelper.BuildRootedPath(options.Value.ContentFolder), "packages");
 
@@ -68,20 +81,29 @@ public sealed class PackageService : IPackageService
         
         var extractedFilePath = BuildPackagePath(packageName, packageHashString);
 
-        if (PackagePathExists(extractedFilePath))
-        {
-            _logger.LogInformation("Folder {folder} already created. Package name: {packageName}", extractedFilePath, packageName);
-            return (false, extractedFilePath);
-        }
-
+        var created = false;
         await _locker.DoAsync(
             extractedFilePath,
-            () => ExtractPackageAsync(filePath, extractedFilePath, hasQualityControl, cancellationToken),
+            async () =>
+            {
+                if (PackagePathExists(extractedFilePath))
+                {
+                    _logger.LogInformation("Folder {folder} already created. Package name: {packageName}", extractedFilePath, packageName);
+                    return;
+                }
+
+                if (Directory.Exists(extractedFilePath))
+                {
+                    Directory.Delete(extractedFilePath, true);
+                }
+
+                await ExtractPackageAsync(filePath, extractedFilePath, hasQualityControl, cancellationToken);
+                created = true;
+                _metrics.AddPackage();
+            },
             cancellationToken);
 
-        _metrics.AddPackage();
-
-        return (true, extractedFilePath);
+        return (created, extractedFilePath);
     }
 
     public Task<string?> TryGetPackagePathAndUpdateUsageAsync(
@@ -168,7 +190,7 @@ public sealed class PackageService : IPackageService
         Path.Combine(_rootFolder, $"{packageHashString.HashString()}_{packageName.HashString()}");
 
     private static bool PackagePathExists(string packagePath) =>
-        Directory.Exists(packagePath) && Directory.EnumerateFiles(packagePath).Any(name => name != InfoFileName);
+        File.Exists(Path.Combine(packagePath, FilesMapFileName));
 
     private Task<string?> UpdatePackageUsageAsync(string packagePath, CancellationToken cancellationToken) =>
         _locker.DoWithLockAsync(
@@ -207,16 +229,15 @@ public sealed class PackageService : IPackageService
     {
         try
         {
-            var extractedFiles = await ZipExtractor.ExtractArchiveFileToFolderAsync(
+            await _extractFilesAsync(
                 filePath,
                 extractedFilePath,
                 hasQualityControl ? _qualityExtractionOptions : _extractionOptions,
                 cancellationToken);
-
-            File.WriteAllLines(Path.Combine(extractedFilePath, "filesMap.txt"), extractedFiles.Select(f => $"{f.Key}:{f.Value.Name}:{f.Value.Size}"));
         }
         catch (InvalidDataException exc)
         {
+            DeleteFolder(extractedFilePath);
             throw new ServiceException(
                 WellKnownSIContentServiceErrorCode.BadPackageFile,
                 HttpStatusCode.BadRequest,
@@ -232,6 +253,11 @@ public sealed class PackageService : IPackageService
             DeleteFolder(extractedFilePath);
             throw;
         }
+        catch (IOException exc) when (FileSystemErrors.IsDiskFull(exc))
+        {
+            DeleteFolder(extractedFilePath);
+            throw new ServiceException(WellKnownSIContentServiceErrorCode.StorageFull, HttpStatusCode.InsufficientStorage, exc);
+        }
         catch (Exception exc)
         {
             _logger.LogWarning(exc, "ExtractPackageAsync error: {error}", exc.Message);
@@ -242,6 +268,20 @@ public sealed class PackageService : IPackageService
                 HttpStatusCode.BadRequest,
                 exc);
         }
+    }
+
+    private static async Task ExtractFilesAsync(
+        string filePath,
+        string extractedFilePath,
+        ExtractionOptions options,
+        CancellationToken cancellationToken)
+    {
+        var extractedFiles = await ZipExtractor.ExtractArchiveFileToFolderAsync(
+            filePath, extractedFilePath, options, cancellationToken);
+
+        var temporaryMapPath = Path.Combine(extractedFilePath, FilesMapFileName + ".tmp");
+        File.WriteAllLines(temporaryMapPath, extractedFiles.Select(f => $"{f.Key}:{f.Value.Name}:{f.Value.Size}"));
+        File.Move(temporaryMapPath, Path.Combine(extractedFilePath, FilesMapFileName));
     }
 
     private bool DetectPackageHasQualityControl(string filePath)
@@ -263,7 +303,10 @@ public sealed class PackageService : IPackageService
     {
         try
         {
-            Directory.Delete(extractedFilePath, true);
+            if (Directory.Exists(extractedFilePath))
+            {
+                Directory.Delete(extractedFilePath, true);
+            }
         }
         catch (Exception exc)
         {

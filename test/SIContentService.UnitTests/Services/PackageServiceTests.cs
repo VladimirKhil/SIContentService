@@ -55,6 +55,7 @@ internal sealed class PackageServiceTests
             Assert.That(secondPath, Is.EqualTo(path));
             Assert.That(File.ReadAllText(Path.Combine(path, "content.xml")), Is.EqualTo("content"));
             Assert.That(File.Exists(Path.Combine(path, "filesMap.txt")), Is.True);
+            Assert.That(File.Exists(Path.Combine(path, ".complete")), Is.True);
         });
     }
 
@@ -141,6 +142,31 @@ internal sealed class PackageServiceTests
         Assert.That(await service.TryGetPackagePathAndUpdateUsageAsync("name", "hash"), Is.Null);
         var (retried, _) = await service.ImportUserPackageAsync(_archive, "name", "hash");
         Assert.That(retried, Is.True);
+    }
+
+    [TestCase("")]
+    [TestCase("truncated")]
+    [TestCase("content.xml:content.xml:7\n")]
+    public async Task Import_RebuildsLegacyMapWithoutCompletionMarker(string legacyMap)
+    {
+        var service = CreateService();
+        var (_, path) = await service.ImportUserPackageAsync(_archive, "name", "hash");
+        File.Delete(Path.Combine(path, ".complete"));
+        File.WriteAllText(Path.Combine(path, "filesMap.txt"), legacyMap);
+        File.WriteAllText(Path.Combine(path, "stale"), "stale");
+
+        Assert.That(await service.TryGetPackagePathAndUpdateUsageAsync("name", "hash"), Is.Null);
+        var (created, rebuiltPath) = await service.ImportUserPackageAsync(_archive, "name", "hash");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(created, Is.True);
+            Assert.That(rebuiltPath, Is.EqualTo(path));
+            Assert.That(File.Exists(Path.Combine(path, "stale")), Is.False);
+            Assert.That(File.Exists(Path.Combine(path, ".complete")), Is.True);
+            Assert.That(File.ReadAllText(Path.Combine(path, "content.xml")), Is.EqualTo("content"));
+        });
+        Assert.That(await service.TryGetPackagePathAndUpdateUsageAsync("name", "hash"), Is.EqualTo(path));
     }
 
     [Test]

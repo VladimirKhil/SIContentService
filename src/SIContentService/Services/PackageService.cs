@@ -18,6 +18,7 @@ public sealed class PackageService : IPackageService
 {
     private const string InfoFileName = "info.json";
     private const string FilesMapFileName = "filesMap.txt";
+    private const string CompletionMarkerFileName = ".complete";
     private const string QualityMarker = "quality.marker";
     private const int UnZipMaxFactor = 2;
 
@@ -196,7 +197,8 @@ public sealed class PackageService : IPackageService
         Path.Combine(_rootFolder, $"{packageHashString.HashString()}_{packageName.HashString()}");
 
     private static bool PackagePathExists(string packagePath) =>
-        File.Exists(Path.Combine(packagePath, FilesMapFileName));
+        File.Exists(Path.Combine(packagePath, CompletionMarkerFileName))
+        && File.Exists(Path.Combine(packagePath, FilesMapFileName));
 
     private Task<string?> UpdatePackageUsageAsync(string packagePath, CancellationToken cancellationToken) =>
         _locker.DoWithLockAsync(
@@ -240,6 +242,8 @@ public sealed class PackageService : IPackageService
                 extractedFilePath,
                 hasQualityControl ? _qualityExtractionOptions : _extractionOptions,
                 cancellationToken);
+
+            using (File.Create(Path.Combine(extractedFilePath, CompletionMarkerFileName))) { }
         }
         catch (InvalidDataException exc)
         {

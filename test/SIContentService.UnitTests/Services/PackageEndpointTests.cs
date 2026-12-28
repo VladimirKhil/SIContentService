@@ -20,11 +20,19 @@ namespace SIContentService.UnitTests.Services;
 
 internal sealed class PackageEndpointTests
 {
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    [TestCase(true, true)]
-    public async Task DiskFull_DeletesTemporaryZipAndPartialFiles(bool externalImport, bool failDownload)
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, true)]
+    public async Task DiskFull_DeletesTemporaryZipAndPartialFiles(bool externalImport, bool failDownload, bool quota)
     {
+        if (quota && !OperatingSystem.IsLinux())
+        {
+            Assert.Ignore("EDQUOT is tested on Linux.");
+        }
+
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         Directory.CreateDirectory(root);
         var source = Path.Combine(root, "source.zip");
@@ -48,7 +56,7 @@ internal sealed class PackageEndpointTests
             if (failDownload)
             {
                 temporaryZip = target;
-                throw new DiskFullException();
+                throw new DiskFullException(quota);
             }
         }));
         builder.Services.AddMetrics();
@@ -64,7 +72,7 @@ internal sealed class PackageEndpointTests
                 extractedPath = path;
                 Directory.CreateDirectory(path);
                 File.WriteAllText(Path.Combine(path, "partial"), "partial");
-                throw new DiskFullException();
+                throw new DiskFullException(quota);
             }));
 
         await using var app = builder.Build();
@@ -121,6 +129,6 @@ internal sealed class PackageEndpointTests
 
     private sealed class DiskFullException : IOException
     {
-        public DiskFullException() => HResult = unchecked((int)0x80070000) | (OperatingSystem.IsWindows() ? 112 : 28);
+        public DiskFullException(bool quota) => HResult = unchecked((int)0x80070000) | (quota ? 122 : OperatingSystem.IsWindows() ? 112 : 28);
     }
 }

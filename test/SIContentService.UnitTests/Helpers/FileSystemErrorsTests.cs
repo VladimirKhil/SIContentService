@@ -17,4 +17,16 @@ internal sealed class FileSystemErrorsTests
     {
         Assert.That(FileSystemErrors.IsDiskFull(new IOException("Another I/O error")), Is.False);
     }
+
+    [Test]
+    [Platform(Include = "Linux")]
+    public void IsDiskFull_RecognizesQuotaExhaustion()
+    {
+        Assert.That(FileSystemErrors.IsDiskFull(new QuotaException()), Is.True);
+    }
+
+    private sealed class QuotaException : IOException
+    {
+        public QuotaException() => HResult = unchecked((int)0x80070000) | 122;
+    }
 }

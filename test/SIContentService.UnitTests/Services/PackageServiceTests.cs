@@ -143,9 +143,50 @@ internal sealed class PackageServiceTests
         Assert.That(retried, Is.True);
     }
 
-    private PackageService CreateService(Func<string, string, ExtractionOptions, CancellationToken, Task>? extract = null)
+    [Test]
+    public async Task Cleaner_WaitsForImportWithDotSegmentsAndRefreshesDirectoryMetadata()
     {
-        var options = Options.Create(new SIContentServiceOptions { ContentFolder = _root });
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Directory.CreateDirectory(Path.Combine(_root, "nested"));
+        var options = new SIContentServiceOptions
+        {
+            ContentFolder = Path.Combine(_root, "nested", ".."),
+            MaxPackageLifetime = TimeSpan.FromHours(1)
+        };
+        var service = CreateService(async (_, path, _, _) =>
+        {
+            Directory.CreateDirectory(path);
+            Directory.SetCreationTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+            started.SetResult();
+            await release.Task;
+            Directory.Delete(path, true);
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Combine(path, "filesMap.txt"), "complete");
+        }, options);
+
+        var import = service.ImportUserPackageAsync(_archive, "name", "hash");
+        await started.Task;
+        var cleaner = service.ClearOldPackagesAsync(CancellationToken.None);
+        try
+        {
+            Assert.That(cleaner.IsCompleted, Is.False, "Cleaner must wait for the import lock.");
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        var (_, path) = await import;
+        await cleaner;
+        Assert.That(File.Exists(Path.Combine(path, "filesMap.txt")), Is.True);
+    }
+
+    private PackageService CreateService(
+        Func<string, string, ExtractionOptions, CancellationToken, Task>? extract = null,
+        SIContentServiceOptions? serviceOptions = null)
+    {
+        var options = Options.Create(serviceOptions ?? new SIContentServiceOptions { ContentFolder = _root });
         var metrics = new OtelMetrics(_services.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>());
         return extract == null
             ? new PackageService(new TestStorage(), options, metrics, NullLogger<PackageService>.Instance)

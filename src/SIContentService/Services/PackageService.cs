@@ -55,7 +55,7 @@ public sealed class PackageService : IPackageService
         _logger = logger;
         _extractFilesAsync = extractFilesAsync;
 
-        _rootFolder = Path.Combine(StringHelper.BuildRootedPath(options.Value.ContentFolder), "packages");
+        _rootFolder = Path.GetFullPath(Path.Combine(StringHelper.BuildRootedPath(options.Value.ContentFolder), "packages"));
 
         _extractionOptions = new ExtractionOptions(NamingModeSelector)
         {
@@ -139,6 +139,12 @@ public sealed class PackageService : IPackageService
                     dir.FullName,
                     () =>
                     {
+                        dir.Refresh();
+                        if (!dir.Exists)
+                        {
+                            return;
+                        }
+
                         var infoFile = Path.Combine(dir.FullName, InfoFileName);
 
                         DateTimeOffset lastUsageTime;
